@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<link rel="icon" href="data:,">
+<title>Rapport de match</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 40rem; padding: 1rem; font: 1.05rem/1.45 system-ui, sans-serif; color: #111; background: #fff; }
+  h1 { font-size: 1.4rem; margin: 0; overflow-wrap: anywhere; }
+  h2 { font-size: 1.1rem; margin: 1.6rem 0 .4rem; padding-bottom: .2rem; border-bottom: 2px solid #111; }
+  h3 { font-size: 1rem; margin: .8rem 0 .2rem; overflow-wrap: anywhere; }
+  p { margin: .3rem 0; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: .35rem 0; border-bottom: 1px solid #ddd; overflow-wrap: anywhere; }
+  .score { font-size: 2.6rem; font-weight: 700; line-height: 1.2; }
+  .alerte { border: 3px solid #b00020; padding: .6rem .8rem; margin: 1rem 0; }
+  .alerte li { border: 0; }
+  .hors { border: 2px dashed #555; padding: 0 .8rem .8rem; margin-top: 2rem; }
+  button { width: 100%; margin-top: 1.6rem; padding: .9rem; font: inherit; font-weight: 700; color: #fff; background: #111; border: 0; border-radius: .5rem; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main id="page"></main>
+<noscript>Active JavaScript pour afficher le rapport.</noscript>
+<script>
+"use strict";
+
+var POINTS = { E: 5, T: 2, P: 3, D: 3, EP: 7 };
+var NOMS_POINTS = { E: "Essai", T: "Transformation", P: "Pénalité", D: "Drop", EP: "Essai de pénalité" };
+var NOMS_CARTONS = { CJ: "Carton jaune", CR: "Carton rouge", CB: "Carton bleu", CW: "Carton blanc" };
+
+function entier(texte, min, max) {
+  if (!/^\d{1,3}$/.test(texte || "")) { return null; }
+  var n = Number(texte);
+  return n >= min && n <= max ? n : null;
+}
+
+// Convention des minutes : SPEC.md, section 4.
+function minute(p, m, d) {
+  return m <= d ? String((p - 1) * d + m) : (p * d) + "+" + (m - d);
+}
+
+// Une action : periode.m.type.equipe.numero. Renvoie null si elle est illisible.
+function lireAction(texte, n) {
+  var c = texte.split(".");
+  if (c.length !== 5) { return null; }
+  var p = entier(c[0], 1, n), m = entier(c[1], 0, 999);
+  if (p === null || m === null || (c[3] !== "A" && c[3] !== "B")) { return null; }
+  var estPoint = Object.prototype.hasOwnProperty.call(POINTS, c[2]);
+  var estCarton = Object.prototype.hasOwnProperty.call(NOMS_CARTONS, c[2]);
+  var numero = null;
+  if (estPoint) {
+    if (c[4] !== "") { return null; }
+  } else if (estCarton) {
+    numero = entier(c[4], 1, 99);
+    if (numero === null) { return null; }
+  } else {
+    return null;
+  }
+  return { p: p, m: m, type: c[2], equipe: c[3], numero: numero, estPoint: estPoint };
+}
+
+function lireRapport(recherche) {
+  var q = new URLSearchParams(recherche);
+  var r = { alertes: [], illisibles: [], actions: [] };
+
+  if (q.get("v") !== "1") { r.alertes.push("Version du rapport absente ou inconnue."); }
+
+  r.noms = { A: (q.get("a") || "").trim(), B: (q.get("b") || "").trim() };
+  if (!r.noms.A) { r.noms.A = "DOM"; r.alertes.push("Nom de l'équipe à domicile absent."); }
+  if (!r.noms.B) { r.noms.B = "EXT"; r.alertes.push("Nom de l'équipe à l'extérieur absent."); }
+
+  r.d = entier(q.get("d"), 5, 40);
+  if (r.d === null) { r.d = 40; r.alertes.push("Durée d'une période absente ou incorrecte : 40 min utilisées, minutes à vérifier."); }
+  r.n = entier(q.get("n"), 1, 4);
+  if (r.n === null) { r.n = 2; r.alertes.push("Nombre de périodes absent ou incorrect : 2 utilisées."); }
+
+  var t = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/.exec(q.get("t") || "");
+  r.date = t ? t[3] + "/" + t[2] + "/" + t[1] + " à " + t[4] + "h" + t[5] : "Date inconnue";
+  if (!t) { r.alertes.push("Date du match absente ou incorrecte."); }
+
+  var e = q.get("e");
+  if (e === null) { r.alertes.push("Liste des actions absente."); }
+  (e ? e.split("-") : []).forEach(function (texte) {
+    var action = lireAction(texte, r.n);
+    if (action) { r.actions.push(action); } else { r.illisibles.push(texte); }
+  });
+  return r;
+}
+
+function score(actions, equipe, jusqua) {
+  return actions.reduce(function (total, x) {
+    return total + (x.estPoint && x.equipe === equipe && x.p <= jusqua ? POINTS[x.type] : 0);
+  }, 0);
+}
+
+function nomPeriode(p, n) {
+  if (p === n) { return "Fin du match"; }
+  return n === 2 ? "Mi-temps" : "Fin de la période " + p;
+}
+
+// Prépare toutes les lignes une seule fois, pour l'écran et pour la copie.
+function preparer(r) {
+  var v = { sections: [], blancs: [] };
+  function quand(x) { return minute(x.p, x.m, r.d) + "'"; }
+  function scores(p) { return score(r.actions, "A", p) + " - " + score(r.actions, "B", p); }
+
+  v.titre = r.noms.A + " - " + r.noms.B;
+  v.score = scores(r.n);
+  v.date = r.date;
+
+  var periodes = [];
+  for (var p = 1; p <= r.n; p++) { periodes.push(nomPeriode(p, r.n) + " : " + scores(p)); }
+  v.sections.push({ titre: "Score par période", groupes: [{ lignes: periodes }] });
+
+  var chrono = r.actions.filter(function (x) { return x.type !== "CW"; }).map(function (x) {
+    var quoi = x.estPoint ? NOMS_POINTS[x.type] : NOMS_CARTONS[x.type] + " n° " + x.numero;
+    return quand(x) + " : " + quoi + ", " + r.noms[x.equipe];
+  });
+  v.sections.push({ titre: "Chronologie", groupes: [{ lignes: chrono.length ? chrono : ["Aucune action"] }] });
+
+  v.sections.push({ titre: "Points", groupes: ["A", "B"].map(function (eq) {
+    var lignes = Object.keys(POINTS).map(function (type) {
+      var nb = r.actions.filter(function (x) { return x.equipe === eq && x.type === type; }).length;
+      return nb ? NOMS_POINTS[type] + " : " + nb + " (" + nb * POINTS[type] + " pts)" : null;
+    }).filter(Boolean);
+    return { titre: r.noms[eq] + " : " + score(r.actions, eq, r.n) + " pts", lignes: lignes.length ? lignes : ["Aucun point"] };
+  }) });
+
+  v.sections.push({ titre: "Cartons", groupes: ["A", "B"].map(function (eq) {
+    var lignes = [];
+    ["CJ", "CR", "CB"].forEach(function (type) {
+      r.actions.forEach(function (x) {
+        if (x.equipe === eq && x.type === type) { lignes.push(NOMS_CARTONS[type] + " : n° " + x.numero + ", " + quand(x)); }
+      });
+    });
+    return { titre: r.noms[eq], lignes: lignes.length ? lignes : ["Aucun carton"] };
+  }) });
+
+  v.blancs = r.actions.filter(function (x) { return x.type === "CW"; }).map(function (x) {
+    return quand(x) + " : " + NOMS_CARTONS.CW + " n° " + x.numero + ", " + r.noms[x.equipe];
+  });
+
+  v.alertes = r.alertes.slice();
+  r.illisibles.forEach(function (texte) {
+    v.alertes.push("Action illisible : « " + texte + " ». Le score et les cartons peuvent être faux.");
+  });
+  v.recues = r.actions.length + r.illisibles.length;
+  return v;
+}
+
+function texteACopier(v) {
+  var l = [v.titre, v.date, "Score final : " + v.score];
+  if (v.alertes.length) { l.push("", "ATTENTION, RAPPORT À VÉRIFIER"); l = l.concat(v.alertes); }
+  v.sections.forEach(function (s) {
+    l.push("", s.titre.toUpperCase());
+    s.groupes.forEach(function (g) {
+      if (g.titre) { l.push(g.titre); }
+      l = l.concat(g.lignes);
+    });
+  });
+  return l.join("\n");
+}
+
+function ajouter(parent, balise, texte, classe) {
+  var el = document.createElement(balise);
+  if (texte !== undefined) { el.textContent = texte; }
+  if (classe) { el.className = classe; }
+  parent.appendChild(el);
+  return el;
+}
+
+function liste(parent, lignes) {
+  var ul = ajouter(parent, "ul");
+  lignes.forEach(function (x) { ajouter(ul, "li", x); });
+}
+
+function copieDeSecours(texte) {
+  var zone = ajouter(document.body, "textarea");
+  zone.value = texte;
+  zone.select();
+  var ok = false;
+  try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
+  zone.remove();
+  return ok;
+}
+
+function afficher() {
+  var page = document.getElementById("page");
+  if (!location.search) {
+    ajouter(page, "h1", "Rapport de match");
+    ajouter(page, "p", "Aucun match reçu. Envoie le rapport depuis la montre.");
+    return;
+  }
+  var v = preparer(lireRapport(location.search));
+
+  ajouter(page, "h1", v.titre);
+  ajouter(page, "p", v.score, "score");
+  ajouter(page, "p", v.date);
+  ajouter(page, "p", "Actions reçues : " + v.recues);
+
+  if (v.alertes.length) {
+    var alerte = ajouter(page, "div", undefined, "alerte");
+    alerte.setAttribute("role", "alert");
+    ajouter(alerte, "strong", "Rapport à vérifier");
+    liste(alerte, v.alertes);
+  }
+
+  v.sections.forEach(function (s) {
+    ajouter(page, "h2", s.titre);
+    s.groupes.forEach(function (g) {
+      if (g.titre) { ajouter(page, "h3", g.titre); }
+      liste(page, g.lignes);
+    });
+  });
+
+  var bouton = ajouter(page, "button", "Copier le rapport");
+  bouton.type = "button";
+  bouton.addEventListener("click", function () {
+    var texte = texteACopier(v);
+    function fin(ok) { bouton.textContent = ok ? "Rapport copié" : "Copie impossible"; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(texte).then(function () { fin(true); }, function () { fin(copieDeSecours(texte)); });
+    } else {
+      fin(copieDeSecours(texte));
+    }
+  });
+
+  if (v.blancs.length) {
+    var hors = ajouter(page, "section", undefined, "hors");
+    ajouter(hors, "h2", "Hors feuille de match");
+    liste(hors, v.blancs);
+  }
+}
+
+afficher();
+</script>
+</body>
+</html>

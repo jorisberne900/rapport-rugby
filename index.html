@@ -32,7 +32,7 @@
 "use strict";
 
 var POINTS = { E: 5, T: 2, P: 3, D: 3, EP: 7 };
-var NOMS_POINTS = { E: "Essai", T: "Transformation", P: "Pénalité", D: "Drop", EP: "Essai de pénalité" };
+var NOMS_POINTS = { E: "Essai", T: "Transformation", P: "Tentative de pénalité", D: "Drop", EP: "Essai de pénalité" };
 var NOMS_CARTONS = { CJ: "Carton jaune", CR: "Carton rouge", CB: "Carton bleu", CW: "Carton blanc" };
 
 function entier(texte, min, max) {
@@ -85,6 +85,9 @@ function lireRapport(recherche) {
   r.date = t ? t[3] + "/" + t[2] + "/" + t[1] + " à " + t[4] + "h" + t[5] : "Date inconnue";
   if (!t) { r.alertes.push("Date du match absente ou incorrecte."); }
 
+  r.penalites = { A: entier(q.get("pa"), 0, 999), B: entier(q.get("pb"), 0, 999) };
+  if (r.penalites.A === null || r.penalites.B === null) { r.alertes.push("Nombre de pénalités absent ou incorrect."); }
+
   var e = q.get("e");
   if (e === null) { r.alertes.push("Liste des actions absente."); }
   (e ? e.split("-") : []).forEach(function (texte) {
@@ -132,6 +135,10 @@ function preparer(r) {
     }).filter(Boolean);
     return { titre: r.noms[eq] + " : " + score(r.actions, eq, r.n) + " pts", lignes: lignes.length ? lignes : ["Aucun point"] };
   }) });
+
+  v.sections.push({ titre: "Pénalités obtenues", groupes: [{ lignes: ["A", "B"].map(function (eq) {
+    return r.noms[eq] + " : " + (r.penalites[eq] === null ? "inconnu" : r.penalites[eq]);
+  }) }] });
 
   v.sections.push({ titre: "Cartons", groupes: ["A", "B"].map(function (eq) {
     var lignes = [];
